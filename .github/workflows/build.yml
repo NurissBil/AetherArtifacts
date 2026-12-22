@@ -21,8 +21,20 @@ jobs:
       - name: Build with Maven
         run: mvn -B package
 
-      - name: Upload jar
+      - name: Upload jar (artifact)
         uses: actions/upload-artifact@v4
         with:
           name: AetherArtifacts-jar
           path: target/AetherArtifacts-1.0.0.jar
+
+      - name: Commit built jar into repo
+        run: |
+          mkdir -p dist
+          cp target/AetherArtifacts-1.0.0.jar dist/AetherArtifacts-1.0.0.jar
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add dist/AetherArtifacts-1.0.0.jar
+          if ! git diff --cached --quiet; then
+            git commit -m "Build: update compiled jar [skip ci]"
+            git push
+          fi
