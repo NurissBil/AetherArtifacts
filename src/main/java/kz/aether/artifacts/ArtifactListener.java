@@ -81,31 +81,33 @@ public final class ArtifactListener implements Listener {
     }
 
     /**
-     * Converts older Phoenix Hearts that used the vanilla totem item into the
-     * non-consumable artifact item. This also migrates copies already in a
-     * player's inventory after updating the plugin.
+     * Updates existing artifacts with the glint and converts older Phoenix
+     * Hearts that used the vanilla totem item into a non-consumable item.
      */
     public void migrateLegacyPhoenixArtifact(Player player) {
         ArtifactDefinition phoenixHeart = manager.getDefinition("phoenix_heart");
-        if (phoenixHeart == null || phoenixHeart.getMaterial() == Material.TOTEM_OF_UNDYING) {
+        if (phoenixHeart == null) {
             return;
         }
 
         PlayerInventory inventory = player.getInventory();
         for (int slot = 0; slot < inventory.getSize(); slot++) {
             ItemStack item = inventory.getItem(slot);
-            if (!"phoenix_heart".equals(manager.getArtifactId(item))
-                    || item.getType() != Material.TOTEM_OF_UNDYING) {
+            String artifactId = manager.getArtifactId(item);
+            if (artifactId == null || manager.getDefinition(artifactId) == null) {
                 continue;
             }
 
-            ItemStack converted = item.clone();
-            ItemMeta meta = converted.getItemMeta();
-            converted.setType(phoenixHeart.getMaterial());
-            if (meta != null) {
-                converted.setItemMeta(meta);
+            ItemStack updated = item.clone();
+            if ("phoenix_heart".equals(artifactId) && updated.getType() == Material.TOTEM_OF_UNDYING) {
+                updated.setType(phoenixHeart.getMaterial());
             }
-            inventory.setItem(slot, converted);
+            ItemMeta meta = updated.getItemMeta();
+            if (meta != null) {
+                meta.setEnchantmentGlintOverride(true);
+                updated.setItemMeta(meta);
+            }
+            inventory.setItem(slot, updated);
         }
     }
 
