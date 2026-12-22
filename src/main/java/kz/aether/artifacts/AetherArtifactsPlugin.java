@@ -1,5 +1,6 @@
 package kz.aether.artifacts;
 
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /**
@@ -22,6 +23,9 @@ public final class AetherArtifactsPlugin extends JavaPlugin {
 
         ArtifactListener listener = new ArtifactListener(this, artifactManager);
         getServer().getPluginManager().registerEvents(listener, this);
+        for (Player player : getServer().getOnlinePlayers()) {
+            listener.migrateLegacyPhoenixArtifact(player);
+        }
 
         ArtifactCommand command = new ArtifactCommand(artifactManager);
         getCommand("artifact").setExecutor(command);
@@ -42,3 +46,4 @@ public final class AetherArtifactsPlugin extends JavaPlugin {
         return artifactManager;
     }
 }
+

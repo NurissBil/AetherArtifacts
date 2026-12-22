@@ -71,7 +71,9 @@ public final class ArtifactManager {
         define(new ArtifactDefinition(
                 "phoenix_heart",
                 ChatColor.GOLD + "" + ChatColor.BOLD + "Сердце Феникса",
-                Material.TOTEM_OF_UNDYING,
+                // A vanilla totem automatically resurrects its holder and is
+                // consumed before PlayerDeathEvent can preserve this artifact.
+                Material.HEART_OF_THE_SEA,
                 List.of(
                         ChatColor.GRAY + "Бьётся даже тогда, когда огонь",
                         ChatColor.GRAY + "должен был его погасить.",
@@ -108,6 +110,7 @@ public final class ArtifactManager {
         meta.setDisplayName(def.getDisplayName());
         meta.setLore(def.getLore());
         meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
+        meta.setEnchantmentGlintOverride(true);
         meta.getPersistentDataContainer().set(artifactKey, PersistentDataType.STRING, def.getId());
         item.setItemMeta(meta);
         return item;
@@ -190,3 +193,4 @@ public final class ArtifactManager {
         }
     }
 }
+

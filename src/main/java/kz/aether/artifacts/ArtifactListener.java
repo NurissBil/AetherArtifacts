@@ -5,6 +5,7 @@ import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.block.Block;
 import org.bukkit.ChatColor;
+import org.bukkit.Material;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -14,8 +15,11 @@ import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.Vector;
@@ -47,7 +51,10 @@ public final class ArtifactListener implements Listener {
         this.manager = manager;
     }
 
-    @EventHandler(ignoreCancelled = true)
+    // PlayerInteractEvent is often pre-cancelled for RIGHT_CLICK_AIR because
+    // vanilla predicts that no block interaction will happen. We still need
+    // to process that event so artifact abilities work while looking at air.
+    @EventHandler
     public void onInteract(PlayerInteractEvent event) {
         if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) {
             return;
@@ -71,6 +78,35 @@ public final class ArtifactListener implements Listener {
 
         activate(player, def);
         setCooldown(player, def);
+    }
+
+    /**
+     * Converts older Phoenix Hearts that used the vanilla totem item into the
+     * non-consumable artifact item. This also migrates copies already in a
+     * player's inventory after updating the plugin.
+     */
+    public void migrateLegacyPhoenixArtifact(Player player) {
+        ArtifactDefinition phoenixHeart = manager.getDefinition("phoenix_heart");
+        if (phoenixHeart == null || phoenixHeart.getMaterial() == Material.TOTEM_OF_UNDYING) {
+            return;
+        }
+
+        PlayerInventory inventory = player.getInventory();
+        for (int slot = 0; slot < inventory.getSize(); slot++) {
+            ItemStack item = inventory.getItem(slot);
+            if (!"phoenix_heart".equals(manager.getArtifactId(item))
+                    || item.getType() != Material.TOTEM_OF_UNDYING) {
+                continue;
+            }
+
+            ItemStack converted = item.clone();
+            ItemMeta meta = converted.getItemMeta();
+            converted.setType(phoenixHeart.getMaterial());
+            if (meta != null) {
+                converted.setItemMeta(meta);
+            }
+            inventory.setItem(slot, converted);
+        }
     }
 
     private void activate(Player player, ArtifactDefinition def) {
@@ -241,7 +277,14 @@ public final class ArtifactListener implements Listener {
             return;
         }
         for (ItemStack item : toReturn) {
-            player.getInventory().addItem(item);
+            player.getInventory().addItem(item).values().forEach(leftover ->
+                    player.getWorld().dropItemNaturally(player.getLocation(), leftover));
         }
     }
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        migrateLegacyPhoenixArtifact(event.getPlayer());
+    }
 }
+
