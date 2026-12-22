@@ -48,4 +48,3 @@ public final class AetherArtifactsPlugin extends JavaPlugin {
         return artifactManager;
     }
 }
-

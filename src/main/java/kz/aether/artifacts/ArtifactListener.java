@@ -12,6 +12,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
@@ -75,6 +76,7 @@ public final class ArtifactListener implements Listener {
         if (def == null) {
             return;
         }
+        manager.refreshItemLore(item);
 
         if (isOnCooldown(player, def)) {
             long remaining = remainingCooldown(player, def);
@@ -128,15 +130,16 @@ public final class ArtifactListener implements Listener {
     private void activateRiftDash(Player player) {
         int level = manager.getLevel("rift_blade");
         Vector direction = player.getLocation().getDirection().normalize();
-        Vector boost = direction.multiply(2.1 + (level - 1) * 0.12).setY(0.45 + (level - 1) * 0.025);
+        Vector boost = direction.multiply(manager.getBladeDashSpeed()).setY(0.45 + (level - 1) * 0.025);
         player.setVelocity(boost);
         player.getWorld().playSound(player.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 1.0f, 1.4f);
         player.getWorld().spawnParticle(Particle.REVERSE_PORTAL, player.getLocation().add(0, 1, 0), 40, 0.4, 0.6, 0.4, 0.02);
         player.sendActionBar(ChatColor.LIGHT_PURPLE + "Рывок клинка · качество " + level + "/10");
         plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
             if (!player.isOnline()) return;
-            double damage = 5.0 + (level - 1) * 1.25;
-            for (org.bukkit.entity.Entity entity : player.getNearbyEntities(2.3, 1.8, 2.3)) {
+            double damage = manager.getBladeDashDamage();
+            double radius = manager.getBladeHitRadius();
+            for (org.bukkit.entity.Entity entity : player.getNearbyEntities(radius, 1.8, radius)) {
                 if (entity instanceof LivingEntity target && target != player) {
                     target.damage(damage, player);
                     player.getWorld().spawnParticle(Particle.CRIT, target.getLocation().add(0, 1, 0), 12, 0.3, 0.4, 0.3, 0.1);
@@ -161,7 +164,6 @@ public final class ArtifactListener implements Listener {
             player.getWorld().spawnParticle(Particle.END_ROD, loc, 25, 0.2, 0.2, 0.2, 0.01);
             closestDistance = Math.min(closestDistance, (int) Math.round(player.getLocation().distance(loc)));
         }
-        manager.addDiscovery("wanderers_compass");
         player.sendActionBar(ChatColor.AQUA + "Целей: " + targets.size() + " · ближайшая примерно в " + closestDistance + " блоках · качество " + level + "/10");
         player.getWorld().playSound(player.getLocation(), Sound.BLOCK_AMETHYST_BLOCK_CHIME, 1.0f, 1.2f);
     }
@@ -182,6 +184,9 @@ public final class ArtifactListener implements Listener {
                 for (int y = -verticalRange; y <= verticalRange; y++) {
                     Block block = player.getWorld().getBlockAt(blockX, baseY + y, blockZ);
                     if (isValuable(block)) {
+                        if (block.getType() == Material.CHEST || block.getType() == Material.TRAPPED_CHEST) {
+                            manager.registerChestDiscovery(block.getWorld().getUID(), blockX, baseY + y, blockZ);
+                        }
                         double distance = block.getLocation().add(0.5, 0.5, 0.5).distanceSquared(base);
                         int insert = 0;
                         while (insert < distances.size() && distances.get(insert) <= distance) insert++;
@@ -208,6 +213,15 @@ public final class ArtifactListener implements Listener {
                  GOLD_ORE, DEEPSLATE_GOLD_ORE -> true;
             default -> false;
         };
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onChestBreak(BlockBreakEvent event) {
+        Material type = event.getBlock().getType();
+        if (type == Material.CHEST || type == Material.TRAPPED_CHEST) {
+            Block block = event.getBlock();
+            manager.chestBroken(block.getWorld().getUID(), block.getX(), block.getY(), block.getZ());
+        }
     }
 
     private void activatePhoenixHeart(Player player) {
@@ -250,7 +264,7 @@ public final class ArtifactListener implements Listener {
     private void setCooldown(Player player, ArtifactDefinition def) {
         if (player.hasPermission("aether.artifact.admin")) return;
         cooldowns.computeIfAbsent(player.getUniqueId(), k -> new HashMap<>())
-                .put(def.getId(), System.currentTimeMillis() + def.getCooldownSeconds() * 1000L);
+                .put(def.getId(), System.currentTimeMillis() + manager.getCooldownSeconds(def.getId()) * 1000L);
     }
 
     // --- Владение: подбор предмета с земли ---
@@ -351,11 +365,11 @@ public final class ArtifactListener implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onBladeDamage(EntityDamageByEntityEvent event) {
-        if (!(event.getDamager() instanceof Player player)) return;
+        if (!(event.getDamager() instanceof Player player) || !(event.getEntity() instanceof Player)) return;
         String artifactId = manager.getArtifactId(player.getInventory().getItemInMainHand());
         if (!"rift_blade".equals(artifactId) || !player.getUniqueId().equals(manager.getOwner(artifactId))) return;
         int level = manager.getLevel(artifactId);
-        event.setDamage(event.getDamage() + (level - 1) * 0.5);
+        event.setDamage(event.getDamage() + manager.getBladeMeleeBonus());
         manager.addDamageDealt(artifactId, event.getDamage());
     }
 
@@ -371,9 +385,10 @@ public final class ArtifactListener implements Listener {
     @EventHandler
     public void onEntityDeath(EntityDeathEvent event) {
         Player killer = event.getEntity().getKiller();
-        if (killer != null && "rift_blade".equals(manager.getArtifactId(killer.getInventory().getItemInMainHand()))
+        if (event.getEntity() instanceof Player && killer != null && "rift_blade".equals(manager.getArtifactId(killer.getInventory().getItemInMainHand()))
                 && killer.getUniqueId().equals(manager.getOwner("rift_blade"))) {
             manager.addKill("rift_blade");
+            manager.refreshItemLore(killer.getInventory().getItemInMainHand());
         }
 
         if (killer != null && (event.getEntityType() == org.bukkit.entity.EntityType.WARDEN
@@ -441,4 +456,3 @@ public final class ArtifactListener implements Listener {
         plugin.getLogger().info("Артефакт " + artifactId + " доступен для рейда.");
     }
 }
-

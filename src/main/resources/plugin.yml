@@ -15,4 +15,3 @@ permissions:
   aether.artifact.admin:
     description: Доступ к выдаче и управлению артефактами
     default: op
-

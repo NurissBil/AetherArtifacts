@@ -34,6 +34,7 @@ public final class ArtifactManager {
     private final Map<String, UUID> owners = new LinkedHashMap<>();
     private final Map<String, Progress> progress = new HashMap<>();
     private final Map<String, Long> lostUntil = new HashMap<>();
+    private final Map<String, Long> chestAvailableAt = new HashMap<>();
     private final Set<String> raidReady = new HashSet<>();
     private File dataFile;
     private YamlConfiguration dataConfig;
@@ -115,7 +116,7 @@ public final class ArtifactManager {
         ItemStack item = new ItemStack(def.getMaterial());
         ItemMeta meta = item.getItemMeta();
         meta.setDisplayName(def.getDisplayName());
-        meta.setLore(def.getLore());
+        meta.setLore(getItemLore(def));
         meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
         meta.setEnchantmentGlintOverride(true);
         meta.getPersistentDataContainer().set(artifactKey, PersistentDataType.STRING, def.getId());
@@ -163,12 +164,89 @@ public final class ArtifactManager {
     public int getLevel(String artifactId) {
         Progress value = progress.computeIfAbsent(artifactId, ignored -> new Progress());
         int level = switch (artifactId) {
-            case "rift_blade" -> 1 + value.kills / 5 + (int) (value.damageDealt / 250.0);
+            case "rift_blade" -> 1 + value.kills / 5;
             case "wanderers_compass" -> 1 + value.discoveries / 5;
             case "phoenix_heart" -> 1 + (int) (value.damageTaken / 100.0);
             default -> 1;
         };
         return Math.min(10, level);
+    }
+
+    public void setLevel(String artifactId, int level) {
+        int clamped = Math.max(1, Math.min(10, level));
+        Progress value = progress.computeIfAbsent(artifactId, ignored -> new Progress());
+        switch (artifactId) {
+            case "rift_blade" -> value.kills = (clamped - 1) * 5;
+            case "wanderers_compass" -> value.discoveries = (clamped - 1) * 5;
+            case "phoenix_heart" -> value.damageTaken = (clamped - 1) * 100.0;
+            default -> { }
+        }
+        saveData();
+    }
+
+    public double getBladeDashSpeed() {
+        return 2.1 + (getLevel("rift_blade") - 1) * 0.12;
+    }
+
+    public double getBladeDashDamage() {
+        return 5.0 + (getLevel("rift_blade") - 1) * 1.25;
+    }
+
+    public double getBladeMeleeBonus() {
+        return (getLevel("rift_blade") - 1) * 0.5;
+    }
+
+    public double getBladeHitRadius() {
+        return 2.3 + (getLevel("rift_blade") - 1) * 0.1;
+    }
+
+    public int getCooldownSeconds(String artifactId) {
+        int level = getLevel(artifactId);
+        return switch (artifactId) {
+            case "rift_blade" -> Math.max(3, 8 - (level - 1) / 2);
+            case "wanderers_compass" -> Math.max(8, 20 - level + 1);
+            default -> getDefinition(artifactId) == null ? 0 : getDefinition(artifactId).getCooldownSeconds();
+        };
+    }
+
+    public List<String> getItemLore(ArtifactDefinition definition) {
+        int level = getLevel(definition.getId());
+        List<String> lore = new ArrayList<>(definition.getLore());
+        lore.add(ChatColor.DARK_GRAY + "──────────────");
+        lore.add(ChatColor.GOLD + "Качество: " + ChatColor.YELLOW + level + "/10");
+        switch (definition.getId()) {
+            case "rift_blade" -> {
+                lore.add(ChatColor.LIGHT_PURPLE + "Рывок: " + String.format("%.2f", getBladeDashSpeed()));
+                lore.add(ChatColor.RED + "Урон рывка: " + String.format("%.1f", getBladeDashDamage()));
+                lore.add(ChatColor.RED + "Бонус меча: +" + String.format("%.1f", getBladeMeleeBonus()));
+                lore.add(ChatColor.GRAY + "Радиус удара: " + String.format("%.1f", getBladeHitRadius()));
+                lore.add(ChatColor.GRAY + "Перезарядка: " + getCooldownSeconds(definition.getId()) + " сек.");
+                lore.add(ChatColor.DARK_GRAY + "Уровень растёт только за убийства игроков.");
+                lore.add(ChatColor.DARK_GRAY + "Убийств: " + getKills(definition.getId()) + (level < 10 ? " · до след. уровня: " + (5 - getKills(definition.getId()) % 5) : " · максимум"));
+            }
+            case "wanderers_compass" -> {
+                lore.add(ChatColor.AQUA + "Радиус: " + (24 + (level - 1) * 2) + " блоков");
+                lore.add(ChatColor.AQUA + "Высота: ±" + (8 + level - 1) + " блоков");
+                lore.add(ChatColor.AQUA + "Целей за раз: " + Math.min(5, 1 + (level - 1) / 2));
+                lore.add(ChatColor.GRAY + "Найдено разных сундуков: " + getDiscoveries(definition.getId()));
+            }
+            case "phoenix_heart" -> {
+                lore.add(ChatColor.GOLD + "Лечение и длительность эффектов растут с уровнем.");
+                lore.add(ChatColor.GRAY + "Получено урона: " + String.format("%.1f", getDamageTaken(definition.getId())));
+            }
+        }
+        return lore;
+    }
+
+    public void refreshItemLore(ItemStack item) {
+        String id = getArtifactId(item);
+        ArtifactDefinition definition = getDefinition(id);
+        if (definition == null || item == null) return;
+        ItemMeta meta = item.getItemMeta();
+        if (meta == null) return;
+        meta.setLore(getItemLore(definition));
+        meta.setEnchantmentGlintOverride(true);
+        item.setItemMeta(meta);
     }
 
     public int getKills(String artifactId) {
@@ -201,6 +279,22 @@ public final class ArtifactManager {
 
     public void addDiscovery(String artifactId) {
         progress.computeIfAbsent(artifactId, ignored -> new Progress()).discoveries++;
+    }
+
+    public boolean registerChestDiscovery(UUID worldId, int x, int y, int z) {
+        String key = worldId + ":" + x + ":" + y + ":" + z;
+        Long availableAt = chestAvailableAt.get(key);
+        long now = System.currentTimeMillis();
+        if (availableAt != null && (availableAt == Long.MAX_VALUE || availableAt > now)) return false;
+        chestAvailableAt.put(key, Long.MAX_VALUE);
+        addDiscovery("wanderers_compass");
+        return true;
+    }
+
+    public void chestBroken(UUID worldId, int x, int y, int z) {
+        String key = worldId + ":" + x + ":" + y + ":" + z;
+        if (!chestAvailableAt.containsKey(key)) return;
+        chestAvailableAt.put(key, System.currentTimeMillis() + 60 * 60 * 1000L);
     }
 
     public void resetProgress(String artifactId) {
@@ -272,6 +366,7 @@ public final class ArtifactManager {
         owners.clear();
         progress.clear();
         lostUntil.clear();
+        chestAvailableAt.clear();
         raidReady.clear();
         if (dataConfig.isConfigurationSection("owners")) {
             for (String id : dataConfig.getConfigurationSection("owners").getKeys(false)) {
@@ -297,6 +392,11 @@ public final class ArtifactManager {
             if (deadline > 0) lostUntil.put(id, deadline);
             if (dataConfig.getBoolean("raid." + id + ".ready")) raidReady.add(id);
         }
+        if (dataConfig.isConfigurationSection("chest-cooldowns")) {
+            for (String key : dataConfig.getConfigurationSection("chest-cooldowns").getKeys(false)) {
+                chestAvailableAt.put(key, dataConfig.getLong("chest-cooldowns." + key));
+            }
+        }
     }
 
     public void saveData() {
@@ -315,6 +415,9 @@ public final class ArtifactManager {
             dataConfig.set("lost." + id + ".until", lostUntil.get(id));
             dataConfig.set("raid." + id + ".ready", raidReady.contains(id));
         }
+        for (Map.Entry<String, Long> entry : chestAvailableAt.entrySet()) {
+            dataConfig.set("chest-cooldowns." + entry.getKey(), entry.getValue());
+        }
         try {
             dataConfig.save(dataFile);
         } catch (IOException e) {
@@ -329,4 +432,3 @@ public final class ArtifactManager {
         private int discoveries;
     }
 }
-
