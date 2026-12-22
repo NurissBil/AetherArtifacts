@@ -145,9 +145,11 @@ public final class ArtifactListener implements Listener {
         Location base = player.getLocation();
         Block closest = null;
         double closestDist = Double.MAX_VALUE;
-        for (int x = -radius; x <= radius; x += 2) {
-            for (int y = -8; y <= 8; y += 2) {
-                for (int z = -radius; z <= radius; z += 2) {
+        // Check every block: stepping by two skipped half of the possible
+        // chest and ore coordinates, including chests directly below players.
+        for (int x = -radius; x <= radius; x++) {
+            for (int y = -8; y <= 8; y++) {
+                for (int z = -radius; z <= radius; z++) {
                     Block block = base.clone().add(x, y, z).getBlock();
                     if (isValuable(block)) {
                         double d = block.getLocation().distanceSquared(base);
