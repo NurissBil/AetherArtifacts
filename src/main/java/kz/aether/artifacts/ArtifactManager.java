@@ -15,6 +15,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Level;
 
@@ -29,6 +32,9 @@ public final class ArtifactManager {
     private final NamespacedKey artifactKey;
     private final Map<String, ArtifactDefinition> definitions = new LinkedHashMap<>();
     private final Map<String, UUID> owners = new LinkedHashMap<>();
+    private final Map<String, Progress> progress = new HashMap<>();
+    private final Map<String, Long> lostUntil = new HashMap<>();
+    private final Set<String> raidReady = new HashSet<>();
     private File dataFile;
     private YamlConfiguration dataConfig;
 
@@ -79,6 +85,7 @@ public final class ArtifactManager {
                         ChatColor.GRAY + "должен был его погасить.",
                         ChatColor.GRAY + "ПКМ — исцеление и огнестойкость.",
                         ChatColor.RED + "Привязан к владельцу",
+                        ChatColor.RED + "Выбросишь — начнётся отсчёт 5 минут до рейда.",
                         ChatColor.GOLD + "Артефакт Мира"
                 ),
                 AbilityType.PHOENIX_HEART,
@@ -139,12 +146,112 @@ public final class ArtifactManager {
     }
 
     public void setOwner(String artifactId, UUID owner) {
+        UUID previous = owners.get(artifactId);
+        if (previous != null && !previous.equals(owner)) {
+            resetProgress(artifactId);
+        }
         if (owner == null) {
             owners.remove(artifactId);
         } else {
             owners.put(artifactId, owner);
         }
+        lostUntil.remove(artifactId);
+        raidReady.remove(artifactId);
         saveData();
+    }
+
+    public int getLevel(String artifactId) {
+        Progress value = progress.computeIfAbsent(artifactId, ignored -> new Progress());
+        int level = switch (artifactId) {
+            case "rift_blade" -> 1 + value.kills / 5 + (int) (value.damageDealt / 250.0);
+            case "wanderers_compass" -> 1 + value.discoveries / 5;
+            case "phoenix_heart" -> 1 + (int) (value.damageTaken / 100.0);
+            default -> 1;
+        };
+        return Math.min(10, level);
+    }
+
+    public int getKills(String artifactId) {
+        return progress.computeIfAbsent(artifactId, ignored -> new Progress()).kills;
+    }
+
+    public double getDamageDealt(String artifactId) {
+        return progress.computeIfAbsent(artifactId, ignored -> new Progress()).damageDealt;
+    }
+
+    public double getDamageTaken(String artifactId) {
+        return progress.computeIfAbsent(artifactId, ignored -> new Progress()).damageTaken;
+    }
+
+    public int getDiscoveries(String artifactId) {
+        return progress.computeIfAbsent(artifactId, ignored -> new Progress()).discoveries;
+    }
+
+    public void addKill(String artifactId) {
+        progress.computeIfAbsent(artifactId, ignored -> new Progress()).kills++;
+    }
+
+    public void addDamageDealt(String artifactId, double amount) {
+        if (amount > 0) progress.computeIfAbsent(artifactId, ignored -> new Progress()).damageDealt += amount;
+    }
+
+    public void addDamageTaken(String artifactId, double amount) {
+        if (amount > 0) progress.computeIfAbsent(artifactId, ignored -> new Progress()).damageTaken += amount;
+    }
+
+    public void addDiscovery(String artifactId) {
+        progress.computeIfAbsent(artifactId, ignored -> new Progress()).discoveries++;
+    }
+
+    public void resetProgress(String artifactId) {
+        progress.put(artifactId, new Progress());
+        saveData();
+    }
+
+    public boolean beginLoss(String artifactId) {
+        ArtifactDefinition definition = getDefinition(artifactId);
+        if (definition == null) return false;
+        progress.put(artifactId, new Progress());
+        lostUntil.put(artifactId, System.currentTimeMillis() + 5 * 60 * 1000L);
+        raidReady.remove(artifactId);
+        saveData();
+        return true;
+    }
+
+    public Long getLostUntil(String artifactId) {
+        return lostUntil.get(artifactId);
+    }
+
+    public boolean hasPendingLoss(String artifactId) {
+        return lostUntil.containsKey(artifactId);
+    }
+
+    public boolean isRaidReady(String artifactId) {
+        return raidReady.contains(artifactId);
+    }
+
+    public boolean expireLoss(String artifactId) {
+        Long deadline = lostUntil.get(artifactId);
+        if (deadline == null || deadline > System.currentTimeMillis()) return false;
+        lostUntil.remove(artifactId);
+        owners.remove(artifactId);
+        raidReady.add(artifactId);
+        saveData();
+        return true;
+    }
+
+    public void startRaid(String artifactId) {
+        lostUntil.remove(artifactId);
+        owners.remove(artifactId);
+        raidReady.add(artifactId);
+        resetProgress(artifactId);
+        saveData();
+    }
+
+    public boolean awardRaid(String artifactId, UUID owner) {
+        if (!raidReady.contains(artifactId)) return false;
+        setOwner(artifactId, owner);
+        return true;
     }
 
     // --- Хранение в data.yml ---
@@ -163,6 +270,9 @@ public final class ArtifactManager {
         }
         dataConfig = YamlConfiguration.loadConfiguration(dataFile);
         owners.clear();
+        progress.clear();
+        lostUntil.clear();
+        raidReady.clear();
         if (dataConfig.isConfigurationSection("owners")) {
             for (String id : dataConfig.getConfigurationSection("owners").getKeys(false)) {
                 String uuidStr = dataConfig.getString("owners." + id);
@@ -175,6 +285,18 @@ public final class ArtifactManager {
                 }
             }
         }
+        for (String id : definitions.keySet()) {
+            Progress value = new Progress();
+            value.kills = dataConfig.getInt("progress." + id + ".kills");
+            value.damageDealt = dataConfig.getDouble("progress." + id + ".damage-dealt");
+            value.damageTaken = dataConfig.getDouble("progress." + id + ".damage-taken");
+            value.discoveries = dataConfig.getInt("progress." + id + ".discoveries");
+            progress.put(id, value);
+
+            long deadline = dataConfig.getLong("lost." + id + ".until");
+            if (deadline > 0) lostUntil.put(id, deadline);
+            if (dataConfig.getBoolean("raid." + id + ".ready")) raidReady.add(id);
+        }
     }
 
     public void saveData() {
@@ -185,12 +307,26 @@ public final class ArtifactManager {
         for (String id : ids) {
             UUID owner = owners.get(id);
             dataConfig.set("owners." + id, owner == null ? null : owner.toString());
+            Progress value = progress.computeIfAbsent(id, ignored -> new Progress());
+            dataConfig.set("progress." + id + ".kills", value.kills);
+            dataConfig.set("progress." + id + ".damage-dealt", value.damageDealt);
+            dataConfig.set("progress." + id + ".damage-taken", value.damageTaken);
+            dataConfig.set("progress." + id + ".discoveries", value.discoveries);
+            dataConfig.set("lost." + id + ".until", lostUntil.get(id));
+            dataConfig.set("raid." + id + ".ready", raidReady.contains(id));
         }
         try {
             dataConfig.save(dataFile);
         } catch (IOException e) {
             plugin.getLogger().log(Level.SEVERE, "Не удалось сохранить data.yml", e);
         }
+    }
+
+    private static final class Progress {
+        private int kills;
+        private double damageDealt;
+        private double damageTaken;
+        private int discoveries;
     }
 }
 

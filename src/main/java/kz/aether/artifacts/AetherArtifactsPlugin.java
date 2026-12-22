@@ -23,6 +23,8 @@ public final class AetherArtifactsPlugin extends JavaPlugin {
 
         ArtifactListener listener = new ArtifactListener(this, artifactManager);
         getServer().getPluginManager().registerEvents(listener, this);
+        listener.restoreLossTimers();
+        getServer().getScheduler().runTaskTimer(this, artifactManager::saveData, 20L * 60, 20L * 60);
         for (Player player : getServer().getOnlinePlayers()) {
             listener.migrateLegacyPhoenixArtifact(player);
         }

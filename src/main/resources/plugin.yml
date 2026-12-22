@@ -8,10 +8,11 @@ description: Система уникальных "Артефактов мира"
 commands:
   artifact:
     description: Управление артефактами мира
-    usage: /artifact <give|list|info|free> ...
+    usage: /artifact <give|list|info|free|raid> ...
     permission: aether.artifact.admin
 
 permissions:
   aether.artifact.admin:
     description: Доступ к выдаче и управлению артефактами
     default: op
+

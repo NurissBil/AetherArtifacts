@@ -37,6 +37,7 @@ public final class ArtifactCommand implements CommandExecutor, TabCompleter {
             case "list" -> handleList(sender);
             case "info" -> handleInfo(sender, args);
             case "free" -> handleFree(sender, args);
+            case "raid" -> handleRaid(sender, args);
             default -> sendUsage(sender);
         }
         return true;
@@ -48,6 +49,7 @@ public final class ArtifactCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(ChatColor.YELLOW + "/artifact give <id> [игрок] [force]" + ChatColor.GRAY + " — выдать артефакт");
         sender.sendMessage(ChatColor.YELLOW + "/artifact info <id>" + ChatColor.GRAY + " — подробности об артефакте");
         sender.sendMessage(ChatColor.YELLOW + "/artifact free <id>" + ChatColor.GRAY + " — снять текущего владельца");
+        sender.sendMessage(ChatColor.YELLOW + "/artifact raid <id> give <игрок>" + ChatColor.GRAY + " — вручить артефакт победителю рейда");
     }
 
     private void handleGive(CommandSender sender, String[] args) {
@@ -125,6 +127,23 @@ public final class ArtifactCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(ChatColor.GRAY + "Способность: " + ChatColor.WHITE + def.getAbility());
         sender.sendMessage(ChatColor.GRAY + "Перезарядка: " + ChatColor.WHITE + def.getCooldownSeconds() + " сек.");
         sender.sendMessage(ChatColor.GRAY + "Привязан к владельцу: " + ChatColor.WHITE + (def.isSoulbound() ? "да" : "нет"));
+        sender.sendMessage(ChatColor.GRAY + "Качество: " + ChatColor.WHITE + "уровень " + manager.getLevel(def.getId()) + "/10");
+        switch (def.getId()) {
+            case "rift_blade" -> {
+                sender.sendMessage(ChatColor.GRAY + "Убийств клинком: " + ChatColor.WHITE + manager.getKills(def.getId()));
+                sender.sendMessage(ChatColor.GRAY + "Урон клинком: " + ChatColor.WHITE + String.format("%.1f", manager.getDamageDealt(def.getId())));
+                sender.sendMessage(ChatColor.DARK_GRAY + "Уровень растёт за каждые 5 убийств или 250 урона.");
+            }
+            case "wanderers_compass" -> {
+                sender.sendMessage(ChatColor.GRAY + "Найдено сокровищ: " + ChatColor.WHITE + manager.getDiscoveries(def.getId()));
+                sender.sendMessage(ChatColor.DARK_GRAY + "Уровень растёт за каждые 5 найденных целей.");
+            }
+            case "phoenix_heart" -> {
+                sender.sendMessage(ChatColor.GRAY + "Пережито урона: " + ChatColor.WHITE + String.format("%.1f", manager.getDamageTaken(def.getId())));
+                sender.sendMessage(ChatColor.DARK_GRAY + "Уровень растёт за каждые 100 полученного урона.");
+                sender.sendMessage(ChatColor.DARK_GRAY + "С 0.5% шансом выпадает за убийство Вардена или Визера, если свободно.");
+            }
+        }
     }
 
     private void handleFree(CommandSender sender, String[] args) {
@@ -141,13 +160,52 @@ public final class ArtifactCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(ChatColor.GREEN + "Артефакт " + id + " теперь свободен.");
     }
 
+    private void handleRaid(CommandSender sender, String[] args) {
+        if (args.length < 3) {
+            sender.sendMessage(ChatColor.RED + "Использование: /artifact raid <id> give <игрок>");
+            return;
+        }
+        String id = args[1];
+        if (manager.getDefinition(id) == null) {
+            sender.sendMessage(ChatColor.RED + "Неизвестный артефакт: " + id);
+            return;
+        }
+        if (!args[2].equalsIgnoreCase("give") || args.length < 4) {
+            sender.sendMessage(ChatColor.RED + "Использование: /artifact raid <id> give <игрок>");
+            return;
+        }
+        if (!manager.isRaidReady(id)) {
+            sender.sendMessage(ChatColor.RED + "Рейд за этот артефакт ещё не открыт.");
+            return;
+        }
+        Player target = Bukkit.getPlayerExact(args[3]);
+        if (target == null) {
+            sender.sendMessage(ChatColor.RED + "Игрок должен быть в сети.");
+            return;
+        }
+        if (target.getInventory().firstEmpty() < 0) {
+            sender.sendMessage(ChatColor.RED + "Инвентарь победителя заполнен.");
+            return;
+        }
+        target.getInventory().addItem(manager.createItem(manager.getDefinition(id)));
+        manager.awardRaid(id, target.getUniqueId());
+        sender.sendMessage(ChatColor.GREEN + "Артефакт " + id + " вручён игроку " + target.getName() + ".");
+        target.sendMessage(ChatColor.GOLD + "Ты получил артефакт за победу в рейде!");
+    }
+
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> options = new ArrayList<>();
         if (args.length == 1) {
-            options.addAll(List.of("give", "list", "info", "free"));
+            options.addAll(List.of("give", "list", "info", "free", "raid"));
         } else if (args.length == 2 && List.of("give", "info", "free").contains(args[0].toLowerCase())) {
             options.addAll(manager.getDefinitions().keySet());
+        } else if (args.length == 2 && args[0].equalsIgnoreCase("raid")) {
+            options.addAll(manager.getDefinitions().keySet());
+        } else if (args.length == 3 && args[0].equalsIgnoreCase("raid")) {
+            options.add("give");
+        } else if (args.length == 4 && args[0].equalsIgnoreCase("raid")) {
+            options.addAll(Bukkit.getOnlinePlayers().stream().map(Player::getName).collect(Collectors.toList()));
         } else if (args.length == 3 && args[0].equalsIgnoreCase("give")) {
             options.addAll(Bukkit.getOnlinePlayers().stream().map(Player::getName).collect(Collectors.toList()));
         }
@@ -155,3 +213,4 @@ public final class ArtifactCommand implements CommandExecutor, TabCompleter {
         return options.stream().filter(o -> o.toLowerCase().startsWith(current)).collect(Collectors.toList());
     }
 }
+

@@ -7,10 +7,14 @@ import org.bukkit.block.Block;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.entity.Item;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
@@ -25,10 +29,12 @@ import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.Vector;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Слушает события на сервере и запускает способности артефактов,
@@ -120,42 +126,72 @@ public final class ArtifactListener implements Listener {
     }
 
     private void activateRiftDash(Player player) {
+        int level = manager.getLevel("rift_blade");
         Vector direction = player.getLocation().getDirection().normalize();
-        Vector boost = direction.multiply(1.8).setY(0.4);
+        Vector boost = direction.multiply(2.1 + (level - 1) * 0.12).setY(0.45 + (level - 1) * 0.025);
         player.setVelocity(boost);
         player.getWorld().playSound(player.getLocation(), Sound.ENTITY_ENDERMAN_TELEPORT, 1.0f, 1.4f);
         player.getWorld().spawnParticle(Particle.REVERSE_PORTAL, player.getLocation().add(0, 1, 0), 40, 0.4, 0.6, 0.4, 0.02);
-        player.sendActionBar(ChatColor.LIGHT_PURPLE + "Клинок Разлома разрывает пространство!");
+        player.sendActionBar(ChatColor.LIGHT_PURPLE + "Рывок клинка · качество " + level + "/10");
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+            if (!player.isOnline()) return;
+            double damage = 5.0 + (level - 1) * 1.25;
+            for (org.bukkit.entity.Entity entity : player.getNearbyEntities(2.3, 1.8, 2.3)) {
+                if (entity instanceof LivingEntity target && target != player) {
+                    target.damage(damage, player);
+                    player.getWorld().spawnParticle(Particle.CRIT, target.getLocation().add(0, 1, 0), 12, 0.3, 0.4, 0.3, 0.1);
+                }
+            }
+        }, 4L);
     }
 
     private void activateTreasureSense(Player player, ArtifactDefinition def) {
-        Block target = findNearbyValuable(player, 24);
-        if (target == null) {
+        int level = manager.getLevel("wanderers_compass");
+        int radius = 24 + (level - 1) * 2;
+        int verticalRange = 8 + (level - 1);
+        int targetCount = Math.min(5, 1 + (level - 1) / 2);
+        List<Block> targets = findNearbyValuables(player, radius, verticalRange, targetCount);
+        if (targets.isEmpty()) {
             player.sendActionBar(ChatColor.AQUA + "Поблизости ничего не чувствуется...");
             return;
         }
-        Location loc = target.getLocation().add(0.5, 0.5, 0.5);
-        player.getWorld().spawnParticle(Particle.END_ROD, loc, 25, 0.2, 0.2, 0.2, 0.01);
-        int dist = (int) Math.round(player.getLocation().distance(loc));
-        player.sendActionBar(ChatColor.AQUA + "Компас чувствует находку примерно в " + dist + " блоках.");
+        int closestDistance = Integer.MAX_VALUE;
+        for (Block target : targets) {
+            Location loc = target.getLocation().add(0.5, 0.5, 0.5);
+            player.getWorld().spawnParticle(Particle.END_ROD, loc, 25, 0.2, 0.2, 0.2, 0.01);
+            closestDistance = Math.min(closestDistance, (int) Math.round(player.getLocation().distance(loc)));
+        }
+        manager.addDiscovery("wanderers_compass");
+        player.sendActionBar(ChatColor.AQUA + "Целей: " + targets.size() + " · ближайшая примерно в " + closestDistance + " блоках · качество " + level + "/10");
         player.getWorld().playSound(player.getLocation(), Sound.BLOCK_AMETHYST_BLOCK_CHIME, 1.0f, 1.2f);
     }
 
-    private Block findNearbyValuable(Player player, int radius) {
+    private List<Block> findNearbyValuables(Player player, int radius, int verticalRange, int limit) {
         Location base = player.getLocation();
-        Block closest = null;
-        double closestDist = Double.MAX_VALUE;
-        // Check every block: stepping by two skipped half of the possible
-        // chest and ore coordinates, including chests directly below players.
+        List<Block> closest = new ArrayList<>();
+        List<Double> distances = new ArrayList<>();
+        int baseX = base.getBlockX();
+        int baseY = base.getBlockY();
+        int baseZ = base.getBlockZ();
         for (int x = -radius; x <= radius; x++) {
-            for (int y = -8; y <= 8; y++) {
-                for (int z = -radius; z <= radius; z++) {
-                    Block block = base.clone().add(x, y, z).getBlock();
+            for (int z = -radius; z <= radius; z++) {
+                if (x * x + z * z > radius * radius) continue;
+                int blockX = baseX + x;
+                int blockZ = baseZ + z;
+                if (!player.getWorld().isChunkLoaded(blockX >> 4, blockZ >> 4)) continue;
+                for (int y = -verticalRange; y <= verticalRange; y++) {
+                    Block block = player.getWorld().getBlockAt(blockX, baseY + y, blockZ);
                     if (isValuable(block)) {
-                        double d = block.getLocation().distanceSquared(base);
-                        if (d < closestDist) {
-                            closestDist = d;
-                            closest = block;
+                        double distance = block.getLocation().add(0.5, 0.5, 0.5).distanceSquared(base);
+                        int insert = 0;
+                        while (insert < distances.size() && distances.get(insert) <= distance) insert++;
+                        if (insert < limit) {
+                            closest.add(insert, block);
+                            distances.add(insert, distance);
+                            if (closest.size() > limit) {
+                                closest.remove(limit);
+                                distances.remove(limit);
+                            }
                         }
                     }
                 }
@@ -175,16 +211,22 @@ public final class ArtifactListener implements Listener {
     }
 
     private void activatePhoenixHeart(Player player) {
-        player.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, 100, 1));
-        player.addPotionEffect(new PotionEffect(PotionEffectType.FIRE_RESISTANCE, 200, 0));
+        int level = manager.getLevel("phoenix_heart");
+        int duration = 100 + (level - 1) * 40;
+        player.addPotionEffect(new PotionEffect(PotionEffectType.REGENERATION, duration, 1 + (level - 1) / 4));
+        player.addPotionEffect(new PotionEffect(PotionEffectType.FIRE_RESISTANCE, 200 + (level - 1) * 40, 0));
+        if (level >= 3) player.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, 200 + level * 20, (level - 3) / 4));
+        if (level >= 5) player.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 100 + (level - 5) * 20, 0));
+        if (level >= 8) player.addPotionEffect(new PotionEffect(PotionEffectType.STRENGTH, 160, 0));
         player.getWorld().playSound(player.getLocation(), Sound.ITEM_TOTEM_USE, 1.0f, 1.0f);
         player.getWorld().spawnParticle(Particle.FLAME, player.getLocation().add(0, 1, 0), 30, 0.4, 0.6, 0.4, 0.02);
-        player.sendActionBar(ChatColor.GOLD + "Сердце Феникса бьётся сильнее...");
+        player.sendActionBar(ChatColor.GOLD + "Сердце Феникса · качество " + level + "/10");
     }
 
     // --- Перезарядка ---
 
     private boolean isOnCooldown(Player player, ArtifactDefinition def) {
+        if (player.hasPermission("aether.artifact.admin")) return false;
         Map<String, Long> playerCooldowns = cooldowns.get(player.getUniqueId());
         if (playerCooldowns == null) {
             return false;
@@ -206,6 +248,7 @@ public final class ArtifactListener implements Listener {
     }
 
     private void setCooldown(Player player, ArtifactDefinition def) {
+        if (player.hasPermission("aether.artifact.admin")) return;
         cooldowns.computeIfAbsent(player.getUniqueId(), k -> new HashMap<>())
                 .put(def.getId(), System.currentTimeMillis() + def.getCooldownSeconds() * 1000L);
     }
@@ -222,6 +265,21 @@ public final class ArtifactListener implements Listener {
         if (artifactId == null) {
             return;
         }
+        if (manager.isRaidReady(artifactId)) {
+            event.setCancelled(true);
+            itemEntity.remove();
+            player.sendMessage(ChatColor.GOLD + "Этот артефакт зарезервирован для рейда.");
+            return;
+        }
+        Long deadline = manager.getLostUntil(artifactId);
+        if (deadline != null && deadline <= System.currentTimeMillis()) {
+            if (manager.expireLoss(artifactId)) {
+                event.setCancelled(true);
+                itemEntity.remove();
+                announceRaidAvailable(artifactId);
+                return;
+            }
+        }
         manager.setOwner(artifactId, player.getUniqueId());
     }
 
@@ -234,13 +292,14 @@ public final class ArtifactListener implements Listener {
             return;
         }
         ArtifactDefinition def = manager.getDefinition(artifactId);
-        if (def != null && def.isSoulbound()) {
-            event.setCancelled(true);
-            event.getPlayer().sendMessage(ChatColor.RED + def.getDisplayName() + ChatColor.GRAY + " привязан к тебе и не может быть выброшен.");
-            return;
+        if (manager.beginLoss(artifactId)) {
+            String warning = "Пошёл отсчёт 5 минут. Если артефакт никто не подберёт, он станет наградой рейда.";
+            if (def != null && def.isSoulbound()) {
+                event.getPlayer().sendMessage(ChatColor.RED + "Ты выбросил Сердце Феникса: оно больше не вернётся при смерти!");
+            }
+            event.getPlayer().sendMessage(ChatColor.YELLOW + warning);
+            scheduleLossExpiry(artifactId);
         }
-        // обычный артефакт лёг на землю — пока ничей, подберёт первый встречный
-        manager.setOwner(artifactId, null);
     }
 
     // --- Смерть: привязанные артефакты не выпадают, обычные освобождаются ---
@@ -263,8 +322,7 @@ public final class ArtifactListener implements Listener {
                 toReturn.add(drop);
                 // владелец не меняется, предмет просто вернётся при возрождении
             } else {
-                // обычный артефакт выпадает на землю и становится ничьим
-                manager.setOwner(artifactId, null);
+                if (manager.beginLoss(artifactId)) scheduleLossExpiry(artifactId);
             }
         }
 
@@ -289,6 +347,98 @@ public final class ArtifactListener implements Listener {
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         migrateLegacyPhoenixArtifact(event.getPlayer());
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onBladeDamage(EntityDamageByEntityEvent event) {
+        if (!(event.getDamager() instanceof Player player)) return;
+        String artifactId = manager.getArtifactId(player.getInventory().getItemInMainHand());
+        if (!"rift_blade".equals(artifactId) || !player.getUniqueId().equals(manager.getOwner(artifactId))) return;
+        int level = manager.getLevel(artifactId);
+        event.setDamage(event.getDamage() + (level - 1) * 0.5);
+        manager.addDamageDealt(artifactId, event.getDamage());
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onPlayerTakeDamage(EntityDamageEvent event) {
+        if (!(event.getEntity() instanceof Player player)) return;
+        String artifactId = "phoenix_heart";
+        if (player.getUniqueId().equals(manager.getOwner(artifactId)) && hasArtifact(player, artifactId)) {
+            manager.addDamageTaken(artifactId, event.getFinalDamage());
+        }
+    }
+
+    @EventHandler
+    public void onEntityDeath(EntityDeathEvent event) {
+        Player killer = event.getEntity().getKiller();
+        if (killer != null && "rift_blade".equals(manager.getArtifactId(killer.getInventory().getItemInMainHand()))
+                && killer.getUniqueId().equals(manager.getOwner("rift_blade"))) {
+            manager.addKill("rift_blade");
+        }
+
+        if (killer != null && (event.getEntityType() == org.bukkit.entity.EntityType.WARDEN
+                || event.getEntityType() == org.bukkit.entity.EntityType.WITHER)
+                && !manager.hasOwner("phoenix_heart") && !manager.hasPendingLoss("phoenix_heart")
+                && !manager.isRaidReady("phoenix_heart") && ThreadLocalRandom.current().nextDouble() < 0.005) {
+            ItemStack heart = manager.createItem(manager.getDefinition("phoenix_heart"));
+            Map<Integer, ItemStack> leftover = killer.getInventory().addItem(heart);
+            leftover.values().forEach(item -> killer.getWorld().dropItemNaturally(killer.getLocation(), item));
+            manager.setOwner("phoenix_heart", killer.getUniqueId());
+            if (!leftover.isEmpty()) {
+                manager.beginLoss("phoenix_heart");
+                scheduleLossExpiry("phoenix_heart");
+            }
+            killer.sendMessage(ChatColor.GOLD + "Невероятная удача! Сердце Феникса выпало с босса (шанс 0,5%).");
+        }
+    }
+
+    private boolean hasArtifact(Player player, String artifactId) {
+        for (int slot = 0; slot < player.getInventory().getSize(); slot++) {
+            if (artifactId.equals(manager.getArtifactId(player.getInventory().getItem(slot)))) return true;
+        }
+        return false;
+    }
+
+    public void restoreLossTimers() {
+        for (ArtifactDefinition definition : manager.getDefinitions().values()) {
+            Long deadline = manager.getLostUntil(definition.getId());
+            if (deadline == null) continue;
+            if (deadline <= System.currentTimeMillis()) {
+                if (manager.expireLoss(definition.getId())) {
+                    removeDroppedCopies(definition.getId());
+                    announceRaidAvailable(definition.getId());
+                }
+            } else {
+                scheduleLossExpiry(definition.getId());
+            }
+        }
+    }
+
+    private void scheduleLossExpiry(String artifactId) {
+        Long deadline = manager.getLostUntil(artifactId);
+        if (deadline == null) return;
+        long delay = Math.max(1L, (deadline - System.currentTimeMillis() + 49) / 50);
+        plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+            if (!manager.expireLoss(artifactId)) return;
+            removeDroppedCopies(artifactId);
+            announceRaidAvailable(artifactId);
+        }, delay);
+    }
+
+    private void removeDroppedCopies(String artifactId) {
+        for (org.bukkit.World world : plugin.getServer().getWorlds()) {
+            for (Item item : world.getEntitiesByClass(Item.class)) {
+                if (artifactId.equals(manager.getArtifactId(item.getItemStack()))) item.remove();
+            }
+        }
+    }
+
+    private void announceRaidAvailable(String artifactId) {
+        String message = ChatColor.GOLD + "Артефакт " + artifactId + " никто не подобрал за 5 минут. Он доступен для рейда; после ивента: /artifact raid " + artifactId + " give <игрок>";
+        plugin.getServer().getOnlinePlayers().stream()
+                .filter(player -> player.hasPermission("aether.artifact.admin"))
+                .forEach(player -> player.sendMessage(message));
+        plugin.getLogger().info("Артефакт " + artifactId + " доступен для рейда.");
     }
 }
 
